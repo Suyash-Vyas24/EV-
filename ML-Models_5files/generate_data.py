@@ -36,6 +36,6 @@ df = pd.DataFrame(data, columns=[
     "range"
 ])
 
-df.to_csv("ev_live_data.csv", index=False)
+df.to_csv("extended_ev_live_data.csv", index=False)
 
 print("CSV file created successfully!")
