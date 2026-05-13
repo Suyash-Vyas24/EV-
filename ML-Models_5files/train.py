@@ -1,60 +1,81 @@
 import pandas as pd
 import numpy as np
-import joblib
+import random
 from sklearn.ensemble import RandomForestRegressor
-from sklearn.model_selection import train_test_split
+import joblib
 
-def generate_realistic_ev_data(n_samples=5000):
-    np.random.seed(42)
+def generate_realistic_ev_data(num_samples=5000):
+    print(f"Generating {num_samples} rows of heuristic EV data...")
+    data = []
     
-    # Generate fake sensor data
-    soc = np.random.uniform(10, 100, n_samples)
-    speed = np.random.uniform(0, 120, n_samples)
-    ambient_temp = np.random.uniform(5, 45, n_samples)
-    current = (speed / 15) ** 2 + np.random.normal(5, 2, n_samples)
-    current = np.clip(current, 0, 150) 
-    batt_temp = ambient_temp + (current * 0.15) + np.random.normal(0, 1, n_samples)
-    
-    cycles = np.random.uniform(10, 1500, n_samples)
-    age_months = np.random.uniform(1, 60, n_samples)
-    fast_charge_ratio = np.random.uniform(0.0, 1.0, n_samples)
-    
-    # Calculate Range
-    base_range = soc * 3.0 
-    speed_penalty = (speed / 100) * 45 
-    temp_penalty = np.where(batt_temp < 15, (15 - batt_temp) * 1.2, 
-                   np.where(batt_temp > 35, (batt_temp - 35) * 1.5, 0))
-    range_km = base_range - speed_penalty - temp_penalty + np.random.normal(0, 2, n_samples)
-    range_km = np.clip(range_km, 0, 300)
-    
-    # Calculate Health
-    soh = 100 - (cycles * 0.012) - (age_months * 0.08) - (fast_charge_ratio * cycles * 0.005)
-    soh = soh + np.random.normal(0, 1, n_samples)
-    soh = np.clip(soh, 40, 100)
-    
-    return pd.DataFrame({
-        'soc_percent': soc, 'speed_kmh': speed, 'current_a': current, 
-        'batt_temp_c': batt_temp, 'cycles': cycles, 'age_months': age_months,
-        'fast_charge_ratio': fast_charge_ratio, 'range_km': range_km, 'soh_percent': soh
-    })
+    for _ in range(num_samples):
+        # 1. Randomized Real-World Inputs
+        speed_kmh = random.uniform(0, 150)         # 0 to 150 km/h
+        temp_c = random.uniform(-10, 50)           # -10°C to 50°C
+        soc_percent = random.uniform(5, 100)       # 5% to 100% Battery
+        age_months = random.uniform(0, 120)        # 0 to 10 years old
+        payload_kg = random.uniform(0, 500)        # Passengers & Luggage
+        incline_percent = random.uniform(-15, 15)  # -15% (downhill) to +15% (uphill)
 
-print("1. Generating EV data...")
+        # 2. Heuristic Physics Engine (The Logic)
+        
+        # Base Range: Assume a perfect 450km range at 100% SOC (no other factors)
+        base_range = (soc_percent / 100) * 450 
+
+        # Speed Penalty: Air resistance increases exponentially over 60 km/h
+        speed_penalty = ((speed_kmh - 60) ** 1.5) * 0.06 if speed_kmh > 60 else 0
+        
+        # Temp Penalty: Batteries hate extreme cold and extreme heat (Ideal is 25°C)
+        temp_penalty = abs(25 - temp_c) * 1.5
+        
+        # Age Penalty: Older batteries hold less charge overall
+        age_penalty = age_months * 0.35
+        
+        # Weight Penalty: More mass requires more energy to move
+        weight_penalty = (payload_kg / 100) * 5.0 
+
+        # Incline Impact: Uphill drains heavily, Downhill uses regenerative braking
+        if incline_percent > 0:
+            incline_impact = (incline_percent ** 1.4) * 4.0  # Fights gravity
+        else:
+            incline_impact = incline_percent * 3.0           # Negative number = adds range!
+
+        # 3. Calculate Final Target Variables
+        # Apply all penalties to the base range
+        final_range = base_range - speed_penalty - temp_penalty - age_penalty - weight_penalty - incline_impact
+        final_range = max(0, round(final_range, 2)) # Prevent negative range
+        
+        # SOH Degradation calculation
+        base_soh = 100 - (age_months * 0.22)
+        # Heavy loads on steep hills permanently stress the battery over time
+        stress_degradation = (payload_kg * max(0, incline_percent)) * 0.0001
+        final_soh = max(0, min(100, round(base_soh - stress_degradation, 2)))
+
+        # Append to our dataset
+        data.append([
+            round(speed_kmh, 1), round(temp_c, 1), round(soc_percent, 1), 
+            round(age_months, 1), round(payload_kg, 1), round(incline_percent, 1), 
+            final_range, final_soh
+        ])
+
+    # 4. Save to CSV
+    columns = ['speed', 'temp', 'soc', 'age', 'payload', 'incline', 'range', 'soh']
+    df = pd.DataFrame(data, columns=columns)
+    df.to_csv('ev_synthetic_dataset.csv', index=False)
+    print("Dataset saved as 'ev_synthetic_dataset.csv'")
+    return df
+
+# Generate the data
 df = generate_realistic_ev_data(5000)
 
-print("2. Training AI Models (This takes a few seconds)...")
-# Train Range Model
-X_range = df[['soc_percent', 'speed_kmh', 'current_a', 'batt_temp_c']]
-y_range = df['range_km']
-range_model = RandomForestRegressor(n_estimators=100, max_depth=10, random_state=42)
-range_model.fit(X_range, y_range)
+# Train the Random Forest Model
+print("Training the Random Forest Regressor on the new dataset...")
+X = df[['speed', 'temp', 'soc', 'age', 'payload', 'incline']]
+y = df[['range', 'soh']]
 
-# Train Health Model
-X_soh = df[['cycles', 'age_months', 'fast_charge_ratio', 'batt_temp_c']]
-y_soh = df['soh_percent']
-soh_model = RandomForestRegressor(n_estimators=100, max_depth=10, random_state=42)
-soh_model.fit(X_soh, y_soh)
+model = RandomForestRegressor(n_estimators=100, random_state=42)
+model.fit(X, y)
 
-print("3. Saving Models...")
-joblib.dump(range_model, 'ev_range_model.pkl')
-joblib.dump(soh_model, 'ev_soh_model.pkl')
-print("✅ SUCCESS! The .pkl files have been created in your folder!")
+# Save the trained AI model
+joblib.dump(model, 'advanced_ev_model.joblib')
+print("Model trained and saved as 'advanced_ev_model.joblib'! 🚀")
