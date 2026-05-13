@@ -1,74 +1,86 @@
 from fastapi import FastAPI
-from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel
 import joblib
 import numpy as np
 
-# Load the AI models we created
-# Note: These files must be in the same folder on GitHub
-range_model = joblib.load('ev_range_model.pkl')
-soh_model = joblib.load('ev_soh_model.pkl')
-
 app = FastAPI()
 
-# Allow the internet to talk to this code
+# --- CORS CONFIGURATION ---
+# This allows your Next.js frontend (on Vercel or localhost) to talk to this API
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"], 
+    allow_origins=["*"],  # In production, you can replace "*" with your Vercel URL for better security
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
-# Define what data is coming in
+# --- LOAD AI MODEL ---
+# Make sure 'advanced_ev_model.joblib' is in the same folder as this file!
+try:
+    model = joblib.load('advanced_ev_model.joblib')
+except Exception as e:
+    print(f"Error loading model: {e}")
+    # Fallback or error handling if the model isn't generated yet
+
+# --- DATA SCHEMA ---
+# This defines the exact JSON structure expected from the Next.js frontend
 class EVTelemetry(BaseModel):
-    soc_percent: float
-    speed_kmh: float
-    current_a: float
-    batt_temp_c: float
-    cycles: int
-    age_months: int
-    fast_charge_ratio: float
+    speed: float
+    temp: float
+    soc: float
+    age: float
+    payload: float     # Payload weight in kg
+    incline: float     # Road grade percentage
 
-@app.post("/api/predict")
+# --- PREDICTION ENDPOINT ---
+@app.post("/predict")
 def predict_ev_status(data: EVTelemetry):
-    # Setup data for the AI
-    range_features = np.array([[data.soc_percent, data.speed_kmh, data.current_a, data.batt_temp_c]])
-    soh_features = np.array([[data.cycles, data.age_months, data.fast_charge_ratio, data.batt_temp_c]])
+    # 1. Map the JSON data into a 2D NumPy array for the AI
+    # WARNING: The order here MUST perfectly match the order trained in train.py!
+    input_data = np.array([[
+        data.speed, 
+        data.temp, 
+        data.soc, 
+        data.age, 
+        data.payload, 
+        data.incline
+    ]])
     
-    # Make Predictions
-    pred_range = range_model.predict(range_features)[0]
-    pred_soh = soh_model.predict(soh_features)[0]
+    # 2. Ask the AI to make a prediction
+    predictions = model.predict(input_data)
     
-    # --- Logical Post-Processing Degradation Penalty ---
-    # Simulate real-world physics: ~2.0% SOH drop per 12 months
-    degradation_percent = (data.age_months / 12.0) * 2.0
-    final_soh = pred_soh - degradation_percent
-    
-    # Cap SOH to prevent negative values
-    final_soh = max(0.0, final_soh)
-    
-    # Scale range proportionally with the degraded SOH
-    if pred_soh > 0:
-        soh_ratio = final_soh / pred_soh
-        final_range = pred_range * soh_ratio
-    else:
-        final_range = 0.0
-    # ---------------------------------------------------
-    
-    # Generate Alerts
-    alerts = []
-    if data.batt_temp_c > 45:
-        alerts.append({"type": "critical", "msg": "High Battery Temp > 45°C"})
-    if data.soc_percent < 15:
-        alerts.append({"type": "warning", "msg": "Low Battery"})
+    # Extract and round the results
+    pred_range = round(float(predictions[0][0]), 2)
+    pred_soh = round(float(predictions[0][1]), 2)
 
-    # Send data back to the website
+    # 3. Multi-stacking Alert Logic
+    # These alerts are passed dynamically to the frontend UI
+    alerts = []
+    
+    if data.temp > 45:
+        alerts.append("CRITICAL: Battery Temp Overheating (>45°C)!")
+    elif data.temp < 0:
+        alerts.append("WARNING: Freezing temperatures detected. Chemical efficiency reduced.")
+        
+    if data.soc < 15:
+        alerts.append("WARNING: Low Battery. Find charging station immediately.")
+        
+    if data.incline < -5:
+        alerts.append("INFO: Steep downhill slope. Regenerative braking active (Adding Range).")
+    elif data.incline > 10:
+        alerts.append("WARNING: Steep uphill climb. High energy drain.")
+        
+    if data.payload > 400:
+        alerts.append("INFO: Heavy payload detected. Inertia penalty applied.")
+
+    # 4. Return the packaged JSON response
     return {
         "status": "success",
         "data": {
-            "predicted_range_km": round(final_range, 1),
-            "predicted_soh_percent": round(final_soh, 1),
-            "active_alerts": alerts
+            "predicted_range_km": pred_range,
+            "predicted_soh_percent": pred_soh,
+            "alerts": alerts
         }
     }
